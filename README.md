@@ -2,7 +2,7 @@
 
 版本：`v26.11.22`
 
-面向代理节点 VPS，按内存配置 TCP / BBR 参数和 Swap。
+调整 Linux VPS 的 TCP 参数和 Swap。内核支持 BBR 时启用 BBR。
 
 ## 使用
 
@@ -12,7 +12,7 @@
 curl -fsSLo network-optimization.sh https://raw.githubusercontent.com/yahuisme/network-optimization/main/script.sh && bash network-optimization.sh
 ```
 
-**Swap**：内存 ≤512 MiB 配 512 MiB，≤1024 MiB 配 1024 MiB，其余配 2048 MiB。现有总量一致则保留，否则停用全部现有 Swap（含分区）并替换为 `/swapfile`。确认新 Swap 已启用后才替换 `/etc/fstab` 中的 Swap 条目。
+**Swap**：内存 ≤512 MiB 配 512 MiB，513–1024 MiB 配 1024 MiB，超过 1024 MiB 配 2048 MiB。现有总量与目标不同时，脚本停用全部现有 Swap（含分区），改用 `/swapfile`；磁盘空间不足则跳过替换。确认新 Swap 已启用后才替换 `/etc/fstab` 中的 Swap 条目。
 
 ## 恢复与卸载
 
@@ -24,13 +24,12 @@ bash network-optimization.sh uninstall  # 仅删除本脚本配置，当前运�
 bash network-optimization.sh --help     # 查看帮助
 ```
 
-`restore` 和 `uninstall` 均不撤销 Swap 或其他配置中的同名参数接管，也不恢复内核默认值。
+两条命令都不会撤销 Swap 调整、恢复其他配置中被注释的参数，或重置内核默认值。
 
 ## 配置说明
 
 - 配置写入 `/etc/sysctl.d/99-network-optimization.conf`，仅加载并逐项验证本脚本配置；内核不支持的参数跳过，`fs.file-max` 保留现有更高上限。
 - 其他配置中的同名参数先备份再注释，无关设置保留；原件保存在对应文件的 `.network-backup.*` 中。
-- 应用、`restore` 或 Swap 替换的变更阶段失败/收到 TERM、INT 时，分别尝试局部恢复；保留原活动 Swap 的优先级及 fstab discard 选项，恢复不完整会保留证据并报错。不是全系统回滚，不保证 SIGKILL、掉电或提交后的清理中断恢复。
-- `restore` 仅支持本脚本生成且未经手改的备份，不重新接管其他配置；leading `-` 等扩展语法不在支持范围。
-- Conntrack 重启持久化依赖发行版在 sysctl 加载前启用模块；本脚本不新增模块启动配置或服务，请在重启后核对相关值。
-- 请勿并发运行；系统或其他工具重写配置后可重新执行。
+- 应用失败或收到 `TERM` / `INT` 时，脚本尝试恢复正在修改的配置，不撤销已完成的步骤。恢复不完整时保留报出的备份；强制结束或断电不保证恢复。请勿并发运行。
+- `restore` 仅接受本脚本生成且未经编辑的备份，不支持以 `-` 开头等扩展语法，也不会重新接管其他配置。
+- 重启后检查 Conntrack 参数：本脚本不新增模块启动配置，能否加载这些参数取决于系统的模块加载顺序。
