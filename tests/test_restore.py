@@ -16,6 +16,64 @@ printf 'vm.swappiness=30\n' > "$CONF_FILE.bak_test"
 printf '60\n' > vm.swappiness
 ''' + body)
 
+    def test_rotation_keeps_newest_three_and_uses_backup_creation_time(self):
+        self.run_shell(r'''
+printf live > "$CONF_FILE"
+touch -m -d @1 "$CONF_FILE"
+first="$CONF_FILE.bak_"$'old\nname'
+second="$CONF_FILE.bak_older space"
+third="$CONF_FILE.bak_"$'recent\n'
+fourth="$CONF_FILE.bak_recent space"
+for file in "$first" "$second" "$third" "$fourth"; do printf old > "$file"; done
+touch -m -d @10 "$first"
+touch -m -d @20 "$second"
+touch -m -d @30 "$third"
+touch -m -d @40 "$fourth"
+manage_backups
+backups=("$CONF_FILE".bak_*)
+[[ ${#backups[@]} = 3 && ! -e "$first" && ! -e "$second" && -f "$third" && -f "$fourth" ]]
+for file in "${backups[@]}"; do
+    if [[ "$file" != "$third" && "$file" != "$fourth" ]]; then
+        [[ $(cat "$file") = live && $(stat -c %Y "$file") -gt 40 ]]
+    fi
+done
+''')
+
+    def test_failed_rotation_inventory_preserves_every_backup(self):
+        self.run_shell(r'''
+printf live > "$CONF_FILE"
+for index in 1 2 3 4; do
+    printf 'backup-%s\n' "$index" > "$CONF_FILE.bak_$index"
+    touch -m -d "@$index" "$CONF_FILE.bak_$index"
+done
+find() { command find "$@"; return 7; }
+if manage_backups; then exit 80; fi
+for index in 1 2 3 4; do
+    [[ $(cat "$CONF_FILE.bak_$index") = "backup-$index" ]]
+done
+[[ -z $(compgen -G "$CONF_FILE.inventory.*") ]]
+''')
+
+    def test_restore_preserves_newlines_in_latest_backup_name(self):
+        self.run_restore(r'''
+backup="$CONF_FILE.bak_"$'newest\n'
+printf 'vm.swappiness=45\n' > "$backup"
+touch -m -d @100 "$CONF_FILE.bak_test"
+touch -m -d @200 "$backup"
+(main restore)
+[[ $(cat vm.swappiness) = 45 ]]
+[[ $(cat "$backup") = vm.swappiness=45 ]]
+''')
+
+    def test_failed_backup_inventory_never_loads_partial_results(self):
+        result = self.run_restore(r'''
+find() { command find "$@"; return 7; }
+if (main restore); then exit 80; fi
+[[ $(cat "$CONF_FILE") = vm.swappiness=10 && $(cat vm.swappiness) = 60 ]]
+[[ ! -e loaded ]]
+''')
+        self.assertIn('备份列表', result.stderr)
+
     def test_failed_load_or_readback_restores_config_and_runtime(self):
         for fault in ('LOADER_RC=7', 'OTHER_OVERRIDE=31'):
             with self.subTest(fault=fault):
@@ -33,6 +91,16 @@ sysctl() { return 1; }
 if (main restore); then exit 80; fi
 [[ $(cat "$CONF_FILE") = vm.swappiness=10 ]]
 ''')
+
+    def test_restore_lookup_missing_and_no_backup_are_not_success(self):
+        for fault in ('rm -- "$CONF_FILE.bak_test"', 'find() { return 7; }'):
+            with self.subTest(fault=fault):
+                result = self.run_restore(fault + r'''
+if (main restore); then exit 80; fi
+[[ $(cat "$CONF_FILE") = vm.swappiness=10 && $(cat vm.swappiness) = 60 ]]
+[[ ! -e loaded && -z $(compgen -G "$CONF_FILE.inventory.*") ]]
+''')
+                self.assertNotIn('SUCCESS', result.stdout)
 
     def test_empty_or_failed_backup_staging_preserves_current_state(self):
         for fault in (

@@ -60,6 +60,33 @@ class SwapTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
+    def test_automatic_memory_policy_and_permissioned_allocation(self):
+        for memory, target in ((256, 512), (512, 512), (513, 1024),
+                               (1024, 1024), (1025, 2048), (8192, 2048)):
+            with self.subTest(memory=memory):
+                self.run_shell(f'TOTAL_MEM={memory}\nTARGET={target}\n' + r'''
+fallocate() {
+    [[ "$1" = -l && "$2" = "${TARGET}M" ]] || return 99
+    printf 'new swap\n' > "$3"
+}
+configure_swap
+[[ $(stat -c %a "$SWAP_FILE") = 600 && $(cat active) = "$SWAP_FILE" ]]
+[[ $(grep -Fxc "$SWAP_FILE none swap sw 0 0" fstab) = 1 ]]
+''')
+
+    def test_initial_state_query_failure_preserves_everything(self):
+        self.run_shell(r'''
+printf 'old swap\n' > "$SWAP_FILE"
+printf '%s\n' "$SWAP_FILE" > active
+cp fstab expected
+swapon() { printf '%s 536866816\n' "$SWAP_FILE"; return 7; }
+swapoff() { touch unexpected_mutation; return 99; }
+fallocate() { touch unexpected_mutation; return 99; }
+if configure_swap; then exit 80; fi
+[[ ! -e unexpected_mutation && $(cat "$SWAP_FILE") = 'old swap' ]]
+cmp fstab expected
+''')
+
     def test_matching_fstab_real_short_write_preserves_bytes_and_mode(self):
         self.run_shell(r'''
 printf 'swap\n' > "$SWAP_FILE"
@@ -491,10 +518,12 @@ cmp fstab expected
 ''')
 
     def test_matching_owned_swap_rejects_conflicting_boot_entry(self):
-        self.run_shell(r'''
+        for options in ('swap noauto', 'swap sw,noauto,discard', 'ext4 defaults'):
+            with self.subTest(options=options):
+                self.run_shell('OPTIONS=' + repr(options) + r'''
 printf 'swap\n' > "$SWAP_FILE"
 printf '%s\n' "$SWAP_FILE" > active
-printf '%s none swap noauto 0 0\n' "$SWAP_FILE" > fstab
+printf '%s none %s 0 0\n' "$SWAP_FILE" "$OPTIONS" > fstab
 cp fstab expected
 if configure_swap; then exit 80; fi
 cmp fstab expected

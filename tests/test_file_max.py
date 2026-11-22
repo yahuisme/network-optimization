@@ -8,10 +8,11 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 NAMES = (
     "calculate_parameters", "add_conf", "apply_optimizations", "config_targets",
-    "normalize_value", "file_max_at_least", "apply_and_verify", "manage_backups",
+    "normalize_value", "file_max_at_least", "apply_and_verify", "list_backups", "manage_backups",
     "neutralize_sysctl", "stage_sysctl_takeover", "configure_network",
 )
-SOURCE = (ROOT / "script.sh").read_text()
+SOURCE = (ROOT / "script.sh").read_text().replace(
+    '/proc/sys', '$PWD/proc/sys').replace('/proc/cpuinfo', '$PWD/proc/cpuinfo')
 def extract(name):
     match = re.search(r"^" + name + r"\(\) \{(?:[^\n]*\}|\n.*?^\})",
                       SOURCE, re.M | re.S)
@@ -157,6 +158,23 @@ if apply_and_verify; then exit 80; else rc=$?; fi
 printf 'fs.file-max = 262144\\nvm.swappiness = 10\\n' > "$CONF_FILE"
 OVERRIDE=2097152 OTHER_OVERRIDE={value}
 if apply_and_verify; then exit 80; fi
+''')
+
+    def test_reparse_partial_failure_or_empty_targets_restores_before_loading(self):
+        for result in ("printf 'vm.swappiness=10\\n'; return 7", "return 0"):
+            with self.subTest(parser=result):
+                self.run_shell(r'''
+printf original > "$CONF_FILE"
+eval "$(declare -f config_targets | sed '1s/config_targets/original_targets/')"
+config_targets() {
+    if [[ "$1" = "$CONF_FILE" ]]; then
+''' + result + r'''
+    else original_targets "$@"; fi
+}
+if configure_network; then exit 80; fi
+[[ $(cat "$CONF_FILE") = original && $(cat vm.swappiness) = 60 ]]
+[[ ! -e loaded ]]
+[[ -z $(compgen -G "$CONF_FILE.runtime.*") ]]
 ''')
 
     def test_transaction_success(self):

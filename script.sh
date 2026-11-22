@@ -3,11 +3,11 @@
 # ==============================================================================
 # Linux TCP/IP & BBR 智能优化脚本
 #
-# 版本: v26.11.19
+# 版本: v26.11.22
 # ==============================================================================
 
 # --- 脚本版本号定义 ---
-SCRIPT_VERSION="v26.11.19"
+SCRIPT_VERSION="v26.11.22"
 
 set -Eeuo pipefail
 
@@ -39,8 +39,11 @@ SWAP_FILE="/swapfile"
 
 # --- 系统信息检测函数 ---
 get_system_info() {
-    TOTAL_MEM=$(free -m | awk '/^Mem:/{print $2}')
-    CPU_CORES=$(nproc)
+    if ! TOTAL_MEM=$(free -m | awk '/^Mem:/{print $2}') ||
+       ! CPU_CORES=$(nproc) || [[ ! "$TOTAL_MEM" =~ ^[1-9][0-9]*$ || ! "$CPU_CORES" =~ ^[1-9][0-9]*$ ]]; then
+        error "无法读取有效的系统内存或 CPU 核心数，未应用优化。"
+        return 1
+    fi
     
     if command -v systemd-detect-virt >/dev/null 2>&1; then
         VIRT_TYPE=$(systemd-detect-virt) || VIRT_TYPE=${VIRT_TYPE:-unknown}
@@ -140,15 +143,28 @@ add_conf() {
 }
 
 # --- 备份管理 ---
+list_backups() {
+    find "$(dirname "$CONF_FILE")" -maxdepth 1 -type f \
+        -name "$(basename "$CONF_FILE").bak_*" -printf '%T@ %p\0' \
+        | sort -z -nr | cut -z -d' ' -f2-
+}
+
 manage_backups() {
     if [[ -f "$CONF_FILE" ]]; then
-        local backup
+        local backup inventory rc=0
         backup=$(mktemp "${CONF_FILE}.bak_XXXXXX") || return 1
         cp -- "$CONF_FILE" "$backup" || { rm -f -- "$backup"; return 1; }
+        inventory=$(mktemp "${CONF_FILE}.inventory.XXXXXX") || return 1
+        # Complete the inventory before deleting anything; pipefail alone would
+        # still let xargs delete records produced by a failing find.
+        if ! list_backups > "$inventory"; then
+            rm -f -- "$inventory"
+            return 1
+        fi
         # NUL-delimited names tolerate whitespace; keep the newest three.
-        find "$(dirname "$CONF_FILE")" -maxdepth 1 -type f \
-            -name "$(basename "$CONF_FILE").bak_*" -printf '%T@ %p\0' \
-            | sort -z -nr | tail -z -n +4 | cut -z -d' ' -f2- | xargs -0 -r rm -f -- || return 1
+        tail -z -n +4 -- "$inventory" | xargs -0 -r rm -f -- || rc=1
+        rm -f -- "$inventory" || rc=1
+        return "$rc"
     fi
 }
 
@@ -805,10 +821,15 @@ main() {
             fi
             require_root
             if [[ "$1" == "restore" ]]; then
-                local backup restore_rc
-                backup=$(find "$(dirname "$CONF_FILE")" -maxdepth 1 -type f \
-                    -name "$(basename "$CONF_FILE").bak_*" -printf '%T@ %p\n' 2>/dev/null \
-                    | sort -nr | awk 'NR == 1 {sub(/^[^ ]+ /, ""); print}')
+                local backup="" restore_rc inventory
+                inventory=$(mktemp "${CONF_FILE}.inventory.XXXXXX") || exit 1
+                if ! list_backups > "$inventory"; then
+                    rm -f -- "$inventory"
+                    error "无法读取完整备份列表，未恢复配置。"
+                    exit 1
+                fi
+                IFS= read -r -d '' backup < "$inventory" || true
+                rm -f -- "$inventory"
                 if [[ -z "$backup" ]]; then
                     warning "未找到可恢复的备份。"
                     exit 1
