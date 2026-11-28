@@ -29,7 +29,7 @@ touch -m -d @10 "$first"
 touch -m -d @20 "$second"
 touch -m -d @30 "$third"
 touch -m -d @40 "$fourth"
-manage_backups
+manage_backups "$CONF_FILE"
 backups=("$CONF_FILE".bak_*)
 [[ ${#backups[@]} = 3 && ! -e "$first" && ! -e "$second" && -f "$third" && -f "$fourth" ]]
 for file in "${backups[@]}"; do
@@ -47,7 +47,7 @@ for index in 1 2 3 4; do
     touch -m -d "@$index" "$CONF_FILE.bak_$index"
 done
 find() { command find "$@"; return 7; }
-if manage_backups; then exit 80; fi
+if manage_backups "$CONF_FILE"; then exit 80; fi
 for index in 1 2 3 4; do
     [[ $(cat "$CONF_FILE.bak_$index") = "backup-$index" ]]
 done
@@ -64,6 +64,41 @@ touch -m -d @200 "$backup"
 [[ $(cat vm.swappiness) = 45 ]]
 [[ $(cat "$backup") = vm.swappiness=45 ]]
 ''')
+
+    def test_failed_apply_does_not_rotate_older_backups(self):
+        self.run_shell(r'''
+printf 'vm.swappiness=45\n' > "$CONF_FILE"
+for index in 1 2 3; do
+    printf 'backup-%s\n' "$index" > "$CONF_FILE.bak_$index"
+    touch -m -d "@$index" "$CONF_FILE.bak_$index"
+done
+LOADER_RC=7
+if configure_network; then exit 80; else [[ $? = 7 ]]; fi
+[[ -e loaded && $(cat "$CONF_FILE") = vm.swappiness=45 && $(cat vm.swappiness) = 60 ]]
+for index in 1 2 3; do [[ $(cat "$CONF_FILE.bak_$index") = "backup-$index" ]]; done
+backups=("$CONF_FILE".bak_*)
+[[ ${#backups[@]} = 3 ]]
+''')
+
+    def test_backup_copy_failure_after_commit_keeps_previous_config(self):
+        result = self.run_shell(r'''
+printf 'vm.swappiness=45\n' > "$CONF_FILE"
+cp() {
+    if [[ "${@: -1}" = "$CONF_FILE".archive.* || "${@: -1}" = "$CONF_FILE".bak_* ]]; then
+        printf 'partial\n' > "${@: -1}"
+        [[ -z $(compgen -G "$CONF_FILE.bak_*") ]] || touch exposed_partial_backup
+        touch backup_copy_attempted
+        return 1
+    fi
+    command cp "$@"
+}
+if configure_network; then exit 80; fi
+[[ -e backup_copy_attempted && -e loaded && $(cat vm.swappiness) = 10 ]]
+previous=("$CONF_FILE".previous.*)
+[[ ${#previous[@]} = 1 && $(cat "${previous[0]}") = vm.swappiness=45 ]]
+[[ ! -e exposed_partial_backup && -z $(compgen -G "$CONF_FILE.bak_*") && -z $(compgen -G "$CONF_FILE.archive.*") ]]
+''')
+        self.assertIn('已应用配置', result.stderr)
 
     def test_failed_backup_inventory_never_loads_partial_results(self):
         result = self.run_restore(r'''

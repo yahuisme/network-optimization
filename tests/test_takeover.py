@@ -119,6 +119,24 @@ if configure_network; then exit 80; fi
 [[ ! -e loaded && $(cat vm.swappiness) = 60 ]]
 ''')
 
+    def test_dangling_owned_symlink_keeps_target_absent(self):
+        result = self.run_shell(r'''
+ln -s "$PWD/missing-target" "$CONF_FILE"
+if configure_network; then exit 80; fi
+[[ -L "$CONF_FILE" && ! -e "$PWD/missing-target" && ! -e calls && ! -e loaded ]]
+''')
+        self.assertIn('符号链接', result.stderr)
+
+    def test_dangling_owned_symlink_cannot_touch_normalized_target(self):
+        result = self.run_shell(r'''
+printf 'administrator config\n' > "$PWD/target"
+ln -s missing/../target "$CONF_FILE"
+[[ ! -e "$CONF_FILE" && $(realpath -m -- "$CONF_FILE") = "$PWD/target" ]]
+if configure_network; then exit 80; fi
+[[ -L "$CONF_FILE" && $(cat "$PWD/target") = 'administrator config' && ! -e calls && ! -e loaded ]]
+''')
+        self.assertIn('符号链接', result.stderr)
+
     def test_crlf_and_unterminated_unrelated_bytes_survive(self):
         self.run_shell(r'''
 mkdir "$PWD/etc"

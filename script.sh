@@ -3,11 +3,11 @@
 # ==============================================================================
 # Linux TCP/IP & BBR 智能优化脚本
 #
-# 版本: v26.11.22
+# 版本: v26.11.28
 # ==============================================================================
 
 # --- 脚本版本号定义 ---
-SCRIPT_VERSION="v26.11.22"
+SCRIPT_VERSION="v26.11.28"
 
 set -Eeuo pipefail
 
@@ -144,28 +144,32 @@ add_conf() {
 
 # --- 备份管理 ---
 list_backups() {
-    find "$(dirname "$CONF_FILE")" -maxdepth 1 -type f \
-        -name "$(basename "$CONF_FILE").bak_*" -printf '%T@ %p\0' \
+    find "${CONF_FILE%/*}" -maxdepth 1 -type f \
+        -name "${CONF_FILE##*/}.bak_*" -printf '%T@ %p\0' \
         | sort -z -nr | cut -z -d' ' -f2-
 }
 
 manage_backups() {
-    if [[ -f "$CONF_FILE" ]]; then
-        local backup inventory rc=0
-        backup=$(mktemp "${CONF_FILE}.bak_XXXXXX") || return 1
-        cp -- "$CONF_FILE" "$backup" || { rm -f -- "$backup"; return 1; }
-        inventory=$(mktemp "${CONF_FILE}.inventory.XXXXXX") || return 1
-        # Complete the inventory before deleting anything; pipefail alone would
-        # still let xargs delete records produced by a failing find.
-        if ! list_backups > "$inventory"; then
-            rm -f -- "$inventory"
-            return 1
-        fi
+    local source="$1" staged backup inventory rc=0
+    staged=$(mktemp "${CONF_FILE}.archive.XXXXXX") || return 1
+    backup="${CONF_FILE}.bak_${staged##*.}"
+    # Publish only complete backups, without clobbering an older copy.
+    if ! cp -- "$source" "$staged" || ! ln -T -- "$staged" "$backup"; then
+        rm -f -- "$staged"
+        return 1
+    fi
+    rm -f -- "$staged" || return 1
+    inventory=$(mktemp "${CONF_FILE}.inventory.XXXXXX") || return 1
+    # Complete the inventory before deleting anything; pipefail alone would
+    # still let xargs delete records produced by a failing find.
+    if list_backups > "$inventory"; then
         # NUL-delimited names tolerate whitespace; keep the newest three.
         tail -z -n +4 -- "$inventory" | xargs -0 -r rm -f -- || rc=1
-        rm -f -- "$inventory" || rc=1
-        return "$rc"
+    else
+        rc=1
     fi
+    rm -f -- "$inventory" || rc=1
+    return "$rc"
 }
 
 # Rewrite exact assignments only. procps swaps dots/slashes when dot comes first.
@@ -221,7 +225,7 @@ stage_sysctl_takeover() {
         [[ -f "$real" && -r "$real" ]] || return 1
         # Unrelated vendor files may live on a read-only mount. Stage in our
         # writable config directory; only changed originals need adjacent backups.
-        output=$(mktemp "$(dirname "$CONF_FILE")/$(basename "$real").network-stage.XXXXXX") || return 1
+        output=$(mktemp "${CONF_FILE%/*}/${real##*/}.network-stage.XXXXXX") || return 1
         takeover_staged+=("$output")
         local parse_rc=0
         neutralize_sysctl "$real" > "$output" || parse_rc=$?
@@ -671,6 +675,10 @@ configure_network() {
     local committed=false config_restore_failed=false
     local config_real i touched=0
     local -a takeover_files=() takeover_outputs=() takeover_backups=() takeover_staged=()
+    if [[ -L "$CONF_FILE" && ! -f "$CONF_FILE" ]]; then
+        error "配置符号链接未指向普通文件，未修改：$CONF_FILE"
+        return 1
+    fi
     config_real=$(realpath -m -- "$CONF_FILE") || return 1
     if [[ -e "$config_real" && ! -f "$config_real" ]]; then return 1; fi
     staged=$(mktemp "${CONF_FILE}.tmp.XXXXXX") || return 1
@@ -697,10 +705,7 @@ configure_network() {
         previous=$(mktemp "${CONF_FILE}.previous.XXXXXX") || rc=1
         if [[ "$rc" -eq 0 ]] && ! cp -p -- "$CONF_FILE" "$previous"; then rc=1; fi
     fi
-    if [[ -z "$restore_source" ]]; then
-        if [[ "$rc" -eq 0 ]] && ! manage_backups; then rc=1; fi
-        if [[ "$rc" -eq 0 ]] && ! stage_sysctl_takeover; then rc=1; fi
-    fi
+    if [[ -z "$restore_source" && "$rc" -eq 0 ]] && ! stage_sysctl_takeover; then rc=1; fi
     if [[ "$rc" -ne 0 ]]; then
         rm -f -- "$staged" "$snapshot" "${takeover_staged[@]}" "${takeover_backups[@]}"
         [[ -z "$previous" ]] || rm -f -- "$previous"
@@ -775,6 +780,12 @@ configure_network() {
     if [[ "$network_signal_rc" -ne 0 ]]; then rc=$network_signal_rc; fi
     if [[ "$committed" = true ]]; then
         for i in "${takeover_backups[@]}"; do warning "同名参数已停用，原文件备份：$i"; done
+        # Rotate only after verification, using the old config already snapshotted.
+        if [[ -z "$restore_source" && -n "$previous" ]] && ! manage_backups "$previous"; then
+            warning "已应用配置，但备份管理失败；保留原配置：$previous"
+            config_restore_failed=true
+            rc=1
+        fi
         rm -f -- "$snapshot" || rc=1
     elif [[ "$config_restore_failed" = false ]]; then
         rm -f -- "${takeover_backups[@]}" || return 1
