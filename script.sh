@@ -3,11 +3,11 @@
 # ==============================================================================
 # Linux TCP/IP & BBR 智能优化脚本
 #
-# 版本: v26.11.28
+# 版本: v26.11.29
 # ==============================================================================
 
 # --- 脚本版本号定义 ---
-SCRIPT_VERSION="v26.11.28"
+SCRIPT_VERSION="v26.11.29"
 
 set -Eeuo pipefail
 
@@ -780,11 +780,15 @@ configure_network() {
     if [[ "$network_signal_rc" -ne 0 ]]; then rc=$network_signal_rc; fi
     if [[ "$committed" = true ]]; then
         for i in "${takeover_backups[@]}"; do warning "同名参数已停用，原文件备份：$i"; done
-        # Rotate only after verification, using the old config already snapshotted.
-        if [[ -z "$restore_source" && -n "$previous" ]] && ! manage_backups "$previous"; then
-            warning "已应用配置，但备份管理失败；保留原配置：$previous"
-            config_restore_failed=true
-            rc=1
+        if [[ -z "$restore_source" && -n "$previous" ]]; then
+            # Do not evict useful recovery points on reruns that only refresh the timestamp.
+            local diff_rc=0
+            diff -I '^# 生成时间: ' -- "$previous" "$staged" >/dev/null || diff_rc=$?
+            if [[ "$diff_rc" -gt 1 ]] || { [[ "$diff_rc" -eq 1 ]] && ! manage_backups "$previous"; }; then
+                warning "已应用配置，但备份管理失败；保留原配置：$previous"
+                config_restore_failed=true
+                rc=1
+            fi
         fi
         rm -f -- "$snapshot" || rc=1
     elif [[ "$config_restore_failed" = false ]]; then

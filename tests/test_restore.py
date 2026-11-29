@@ -100,6 +100,34 @@ previous=("$CONF_FILE".previous.*)
 ''')
         self.assertIn('已应用配置', result.stderr)
 
+    def test_identical_settings_reruns_do_not_rotate_recovery_backup(self):
+        self.run_restore(r'''
+rm -- "$CONF_FILE.bak_test"
+printf 'vm.swappiness=45\n' > "$CONF_FILE"
+date() { printf 'test stamp %s\n' "$stamp"; }
+for stamp in 1 2 3 4 5; do
+    configure_network
+    [[ $(cat vm.swappiness) = 10 ]]
+done
+backups=("$CONF_FILE".bak_*)
+[[ ${#backups[@]} = 1 ]]
+[[ $(cat "${backups[0]}") = vm.swappiness=45 ]]
+(main restore)
+[[ $(cat vm.swappiness) = 45 ]]
+''')
+
+    def test_backup_comparison_failure_preserves_previous_config(self):
+        result = self.run_shell(r'''
+printf 'vm.swappiness=45\n' > "$CONF_FILE"
+diff() { touch compare_attempted; return 2; }
+if configure_network; then exit 80; else [[ $? = 1 ]]; fi
+[[ -e compare_attempted && -e loaded && $(cat vm.swappiness) = 10 ]]
+previous=("$CONF_FILE".previous.*)
+[[ ${#previous[@]} = 1 && $(cat "${previous[0]}") = vm.swappiness=45 ]]
+[[ -z $(compgen -G "$CONF_FILE.bak_*") ]]
+''')
+        self.assertIn('备份管理失败', result.stderr)
+
     def test_failed_backup_inventory_never_loads_partial_results(self):
         result = self.run_restore(r'''
 find() { command find "$@"; return 7; }
