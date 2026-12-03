@@ -375,6 +375,40 @@ fi
 ''')
                 self.assertIn('fstab 已被其他操作修改', output.stdout)
 
+    def test_rollback_rechecks_new_swap_when_swapoff_returns_failure_after_completion(self):
+        self.run_shell(r'''
+printf 'old swap\n' > "$SWAP_FILE"
+printf '%s\n' "$SWAP_FILE" > active
+SIZE_BYTES=536866816
+cp fstab expected
+eval "$(declare -f swapon | sed '1s/swapon/mock_swapon/')"
+eval "$(declare -f swapoff | sed '1s/swapoff/mock_swapoff/')"
+swapon() {
+    mock_swapon "$@" || return 1
+    if [[ "$1" = "$SWAP_FILE" && $(cat "$SWAP_FILE") = 'new swap' ]]; then
+        touch activated_new
+        return 7
+    fi
+    return 0
+}
+swapoff() {
+    mock_swapoff "$@" || return 1
+    if [[ -e activated_new && "$1" = "$SWAP_FILE" ]]; then
+        touch stopped_new
+        return 7
+    fi
+    return 0
+}
+if configure_swap; then exit 80; fi
+[[ -f stopped_new ]]
+[[ $(cat "$SWAP_FILE") = 'old swap' && $(cat active) = "$SWAP_FILE" ]] || {
+    printf 'new Swap was stopped, but the old file and active Swap were not restored\n' >&2
+    exit 81
+}
+cmp fstab expected
+! compgen -G "$SWAP_FILE.old.*"
+''')
+
     def test_activation_failure_restores_files_and_runtime(self):
         self.run_shell(r'''
 printf 'old swap\n' > "$SWAP_FILE"
@@ -442,7 +476,7 @@ cmp fstab expected
 ''')
 
     def test_recovery_blocked_new_swap_still_restores_fstab_and_partition(self):
-        for failure in ('query', 'swapoff'):
+        for failure in ('query', 'swapoff', 'query-after-swapoff'):
             with self.subTest(failure=failure):
                 self.run_shell('FAILURE=' + failure + r'''
 printf 'old swap\n' > "$SWAP_FILE"
@@ -461,6 +495,7 @@ swapon() {
         --show=NAME)
             if [[ -e installed ]]; then
                 [[ "$FAILURE" != query ]] || return 1
+                if [[ "$FAILURE" = query-after-swapoff && -e attempted_stop ]]; then return 7; fi
                 printf '%s\n/dev/unexpected\n' "$SWAP_FILE"
             else cat active; fi ;;
         *) [[ "$1" != "$SWAP_FILE" ]] || touch installed
@@ -468,7 +503,7 @@ swapon() {
     esac
 }
 swapoff() {
-    if [[ -e installed && "$1" = "$SWAP_FILE" ]]; then return 1; fi
+    if [[ -e installed && "$1" = "$SWAP_FILE" ]]; then touch attempted_stop; return 1; fi
     grep -Fxv "$1" active > active.new || :; mv active.new active
 }
 if configure_swap; then exit 80; fi
@@ -477,6 +512,7 @@ cmp fstab expected
 [[ -n $(compgen -G "$SWAP_FILE.old.*") ]]
 [[ -n $(compgen -G "$PWD/fstab.network.*") ]]
 grep -Fx /dev/mock active
+if [[ "$FAILURE" = query-after-swapoff ]]; then [[ -f attempted_stop ]]; fi
 ''')
 
     def test_preparation_failures_leave_old_files_and_state(self):

@@ -1,6 +1,6 @@
 # VPS BBR 一键网络优化脚本
 
-版本：`v26.11.29`
+版本：`v26.12.04`
 
 调整 Linux VPS 的 TCP 参数和 Swap。内核支持 BBR 时启用 BBR。
 

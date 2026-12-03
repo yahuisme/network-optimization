@@ -82,6 +82,21 @@ get_system_info
 [[ $FILE_MAX = 131072 && $RMEM_MAX = 8388608 ]]
 ''')
 
+    def test_system_info_reads_memory_under_non_english_locale(self):
+        self.run_shell(test_file_max.extract('get_system_info') + r'''
+unset LC_ALL
+export LANG=de_DE.UTF-8
+free() {
+    if [[ ${LC_ALL:-} = C ]]; then printf 'Mem: 512 0 0\n'
+    else printf 'Speicher: 512 0 0\n'; fi
+}
+nproc() { printf '2\n'; }
+systemd-detect-virt() { printf 'none\n'; return 1; }
+get_system_info
+[[ $TOTAL_MEM = 512 && $CPU_CORES = 2 && $LANG = de_DE.UTF-8 ]]
+[[ -z ${LC_ALL+x} ]]
+''')
+
     def test_failed_info_commands_do_not_use_partial_output(self):
         for fault in ("free() { printf 'Mem: 512\\n'; return 7; }",
                       "nproc() { printf '2\\n'; return 7; }"):

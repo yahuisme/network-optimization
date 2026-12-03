@@ -3,11 +3,11 @@
 # ==============================================================================
 # Linux TCP/IP & BBR 智能优化脚本
 #
-# 版本: v26.11.29
+# 版本: v26.12.04
 # ==============================================================================
 
 # --- 脚本版本号定义 ---
-SCRIPT_VERSION="v26.11.29"
+SCRIPT_VERSION="v26.12.04"
 
 set -Eeuo pipefail
 
@@ -39,7 +39,7 @@ SWAP_FILE="/swapfile"
 
 # --- 系统信息检测函数 ---
 get_system_info() {
-    if ! TOTAL_MEM=$(free -m | awk '/^Mem:/{print $2}') ||
+    if ! TOTAL_MEM=$(LC_ALL=C free -m | awk '/^Mem:/{print $2}') ||
        ! CPU_CORES=$(nproc) || [[ ! "$TOTAL_MEM" =~ ^[1-9][0-9]*$ || ! "$CPU_CORES" =~ ^[1-9][0-9]*$ ]]; then
         error "无法读取有效的系统内存或 CPU 核心数，未应用优化。"
         return 1
@@ -450,7 +450,9 @@ configure_swap() {
             if ! now_active=$(swapon --show=NAME --noheadings --raw); then
                 error "无法确认 Swap 状态；保留恢复文件：$old_swap $fstab_copy"
                 swap_path_safe=false
-            elif grep -Fxq "$SWAP_FILE" <<< "$now_active" && ! swapoff "$SWAP_FILE"; then
+            elif grep -Fxq "$SWAP_FILE" <<< "$now_active" && ! swapoff "$SWAP_FILE" &&
+                 { ! now_active=$(swapon --show=NAME --noheadings --raw) || grep -Fxq "$SWAP_FILE" <<< "$now_active"; }; then
+                # swapoff may have completed despite returning nonzero.
                 error "无法关闭新 Swap；保留恢复文件：$old_swap $fstab_copy"
                 swap_path_safe=false
             fi
