@@ -79,7 +79,7 @@ nproc() { printf '2\n'; }
 systemd-detect-virt() { printf 'none\n'; return 1; }
 get_system_info
 [[ $TOTAL_MEM = 512 && $CPU_CORES = 2 && $VIRT_TYPE = none ]]
-[[ $FILE_MAX = 131072 && $RMEM_MAX = 8388608 ]]
+[[ $FILE_MAX = 131072 && $BUFFER_MAX = 8388608 ]]
 ''')
 
     def test_system_info_reads_memory_under_non_english_locale(self):

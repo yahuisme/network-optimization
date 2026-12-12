@@ -7,8 +7,8 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 NAMES = (
-    "calculate_parameters", "add_conf", "apply_optimizations", "config_targets",
-    "normalize_value", "file_max_at_least", "apply_and_verify", "list_backups", "manage_backups",
+    "calculate_parameters", "show_optimization_plan", "add_conf", "apply_optimizations", "config_targets",
+    "same_value", "file_max_at_least", "apply_and_verify", "list_backups", "manage_backups",
     "neutralize_sysctl", "stage_sysctl_takeover", "configure_network",
 )
 SOURCE = (ROOT / "script.sh").read_text().replace(
@@ -114,6 +114,35 @@ if configure_network; then exit 80; fi
 [[ $(cat "$CONF_FILE") = original && $(cat "$LEGACY_CONF_FILE") = legacy ]]
 [[ ! -e "$PWD/loaded" ]]
 [[ -z $(compgen -G "$CONF_FILE.tmp.*") ]]
+''')
+
+    def test_plan_minimum_and_verified_summary(self):
+        result = self.run_shell(r"""
+BOLD= NC=
+swapon() { :; }
+show_optimization_plan
+printf 'net.ipv4.tcp_congestion_control=bbr\nnet.core.default_qdisc=fq\nnet.ipv4.tcp_tw_reuse=1\n' > "$CONF_FILE"
+apply_and_verify
+[[ $(grep -c '^-n ' calls) == 3 ]]
+""")
+        self.assertIn('文件句柄：至少 262144', result.stdout)
+        self.assertIn('拥塞控制：bbr', result.stdout)
+        self.assertIn('队列算法：fq', result.stdout)
+        self.assertIn('TCP 复用：1', result.stdout)
+
+    def test_comparison_does_not_accept_two_failed_normalizations(self):
+        self.run_shell(r'''
+awk() {
+    if [[ $1 == '{$1=$1; print}' ]]; then return 2; fi
+    command awk "$@"
+}
+printf 'vm.swappiness = 10\n' > "$CONF_FILE"
+OTHER_OVERRIDE=40
+if apply_and_verify; then exit 80; fi
+[[ $(<vm.swappiness) == 40 ]]
+printf 'net.ipv4.tcp_rmem = 8192 262144 8388608\n' > "$CONF_FILE"
+sysctl() { if [[ $1 == -n ]]; then printf '8192\t 262144\t8388608\n'; fi; }
+apply_and_verify
 ''')
 
     def test_verification_boundaries(self):

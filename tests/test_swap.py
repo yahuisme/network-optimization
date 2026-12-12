@@ -60,6 +60,17 @@ class SwapTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
+    def test_multi_device_swap_rounds_once(self):
+        result = self.run_shell(r'''TOTAL_MEM=512
+swapon() {
+    [[ $1 == --show=NAME,SIZE ]] || return 99
+    printf '/dev/a 268959744\n/dev/b 267911168\n'
+}
+swapoff() { exit 87; }
+configure_swap
+''')
+        self.assertIn('现有 Swap 与目标一致（512MB）', result.stdout)
+
     def test_automatic_memory_policy_and_permissioned_allocation(self):
         for memory, target in ((256, 512), (512, 512), (513, 1024),
                                (1024, 1024), (1025, 2048), (8192, 2048)):

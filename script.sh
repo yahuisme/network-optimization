@@ -3,11 +3,11 @@
 # ==============================================================================
 # Linux TCP/IP & BBR 智能优化脚本
 #
-# 版本: v26.12.04
+# 版本: v26.12.13
 # ==============================================================================
 
 # --- 脚本版本号定义 ---
-SCRIPT_VERSION="v26.12.04"
+SCRIPT_VERSION="v26.12.13"
 
 set -Eeuo pipefail
 
@@ -66,39 +66,27 @@ calculate_parameters() {
     # 基础连接数设置 - 代理服务器需要更多的连接跟踪
     if [ "$TOTAL_MEM" -le 512 ]; then
         VM_TIER="入门级(≤512MB)"
-        RMEM_MAX="8388608"    # 8MB
-        WMEM_MAX="8388608"
-        TCP_MEM_MAX="8388608"
+        BUFFER_MAX="8388608"    # 8MB
         SOMAXCONN="4096"
-        NETDEV_BACKLOG="4096"
         FILE_MAX="131072"
         CONNTRACK_MAX="32768"
     elif [ "$TOTAL_MEM" -le 1024 ]; then
         VM_TIER="基础级(1GB)"
-        RMEM_MAX="16777216"   # 16MB
-        WMEM_MAX="16777216"
-        TCP_MEM_MAX="16777216"
+        BUFFER_MAX="16777216"   # 16MB
         SOMAXCONN="8192"
-        NETDEV_BACKLOG="8192"
         FILE_MAX="262144"
         CONNTRACK_MAX="65536"
     elif [ "$TOTAL_MEM" -le 4096 ]; then
         VM_TIER="进阶级(1GB-4GB)"
-        RMEM_MAX="33554432"   # 32MB
-        WMEM_MAX="33554432"
-        TCP_MEM_MAX="33554432"
+        BUFFER_MAX="33554432"   # 32MB
         SOMAXCONN="16384"
-        NETDEV_BACKLOG="16384"
         FILE_MAX="524288"
         CONNTRACK_MAX="131072"
     else
         VM_TIER="专业级(>4GB)"
         # 限制最大缓冲区，避免单连接吃光内存，注重并发总量
-        RMEM_MAX="67108864"    # 64MB
-        WMEM_MAX="67108864"
-        TCP_MEM_MAX="67108864"
+        BUFFER_MAX="67108864"    # 64MB
         SOMAXCONN="32768"
-        NETDEV_BACKLOG="32768"
         FILE_MAX="1048576"
         CONNTRACK_MAX="262144"
     fi
@@ -289,15 +277,16 @@ configure_swap() {
     fi
 
     # 计算当前总 Swap（含分区与 swapfile）
-    local current_total_mb=0 size_bytes swap_line swap_sizes managed_active=false
+    local total_bytes=0 current_total_mb size_bytes swap_line swap_sizes managed_active=false
     swap_sizes=$(swapon --show=NAME,SIZE --bytes --noheadings --raw) || return 1
     while IFS= read -r swap_line; do
         [[ -n "$swap_line" ]] || continue
         size_bytes=${swap_line##* }
         [[ "$size_bytes" =~ ^[0-9]+$ ]] || { error "无法读取有效的 Swap 容量，未修改。"; return 1; }
-        current_total_mb=$((current_total_mb + (size_bytes + 524288) / 1048576))
+        total_bytes=$((total_bytes + 10#$size_bytes))
         if [[ "${swap_line% *}" = "$SWAP_FILE" ]]; then managed_active=true; fi
     done <<< "$swap_sizes"
+    current_total_mb=$(((total_bytes + 524288) / 1048576))
 
     if [[ "$current_total_mb" -eq "$swap_mb" ]]; then
         if [[ "$managed_active" = true ]]; then ensure_swap_fstab_entry || return 1; fi
@@ -537,10 +526,10 @@ show_optimization_plan() {
     printf '%b\n' "${BOLD}  优化参数规划：${NC}"
     printf '  %s：%s\n' "BBR" "$bbr_status"
     printf '  %s：%s\n' "队列算法" "fq（内核支持时配置）"
-    printf '  %s：%s\n' "缓冲区上限" "$((RMEM_MAX / 1048576)) MiB"
+    printf '  %s：%s\n' "缓冲区上限" "$((BUFFER_MAX / 1048576)) MiB"
     printf '  %s：%s\n' "连接队列" "$SOMAXCONN"
-    printf '  %s：%s\n' "网卡积压" "$NETDEV_BACKLOG"
-    printf '  %s：%s\n' "文件句柄" "$FILE_MAX"
+    printf '  %s：%s\n' "网卡积压" "$SOMAXCONN"
+    printf '  %s：%s\n' "文件句柄" "至少 $FILE_MAX（保留现有更高上限）"
     printf '  %s：%s\n' "Conntrack" "$conntrack_status"
     printf '  %s：%s\n' "Swap" "$swap_status"
 }
@@ -565,19 +554,19 @@ EOF
     fi
 
     # 2. 缓冲区优化 (TCP & UDP) - 这对 Hysteria/QUIC 很重要
-    add_conf "net.core.rmem_max" "$RMEM_MAX" "系统最大接收缓存" || return 1
-    add_conf "net.core.wmem_max" "$WMEM_MAX" "系统最大发送缓存" || return 1
+    add_conf "net.core.rmem_max" "$BUFFER_MAX" "系统最大接收缓存" || return 1
+    add_conf "net.core.wmem_max" "$BUFFER_MAX" "系统最大发送缓存" || return 1
     add_conf "net.core.rmem_default" "262144" "默认接收缓存 (256k)" || return 1
     add_conf "net.core.wmem_default" "262144" "默认发送缓存 (256k)" || return 1
     # TCP 自动调优窗口
-    add_conf "net.ipv4.tcp_rmem" "8192 262144 $TCP_MEM_MAX" "TCP读缓存 (min default max)" || return 1
-    add_conf "net.ipv4.tcp_wmem" "8192 262144 $TCP_MEM_MAX" "TCP写缓存 (min default max)" || return 1
+    add_conf "net.ipv4.tcp_rmem" "8192 262144 $BUFFER_MAX" "TCP读缓存 (min default max)" || return 1
+    add_conf "net.ipv4.tcp_wmem" "8192 262144 $BUFFER_MAX" "TCP写缓存 (min default max)" || return 1
     add_conf "net.ipv4.udp_rmem_min" "16384" "UDP读缓存下限 (优化QUIC)" || return 1
     add_conf "net.ipv4.udp_wmem_min" "16384" "UDP写缓存下限 (优化QUIC)" || return 1
 
     # 3. 连接与队列上限
     add_conf "net.core.somaxconn" "$SOMAXCONN" "最大监听队列" || return 1
-    add_conf "net.core.netdev_max_backlog" "$NETDEV_BACKLOG" "网卡积压队列" || return 1
+    add_conf "net.core.netdev_max_backlog" "$SOMAXCONN" "网卡积压队列" || return 1
     add_conf "net.ipv4.tcp_max_syn_backlog" "$SOMAXCONN" "SYN半连接队列" || return 1
     add_conf "net.ipv4.tcp_notsent_lowat" "16384" "降低缓冲区未发送数据阈值 (降低延迟)" || return 1
 
@@ -627,22 +616,29 @@ config_targets() {
     }' "$1"
 }
 
-normalize_value() { awk '{$1=$1; print}'; }
+same_value() {
+    local IFS=$' \t'
+    local -a actual_fields target_fields
+    [[ $1 != *$'\n'* && $2 != *$'\n'* ]] &&
+        read -r -a actual_fields <<< "$1" && read -r -a target_fields <<< "$2" &&
+        [[ ${actual_fields[*]} == "${target_fields[*]}" ]]
+}
 
 # Compare decimal strings exactly, including Linux's 9223372036854775807 default.
 file_max_at_least() {
-    [[ "$1" =~ ^[0-9]+$ && "$2" =~ ^[0-9]+$ ]] || return 1
-    LC_ALL=C awk -v actual="$1" -v target="$2" 'BEGIN {
-        sub(/^0+/, "", actual); sub(/^0+/, "", target)
-        exit !(length(actual) > length(target) ||
-            (length(actual) == length(target) && "x" actual >= "x" target))
-    }'
+    local LC_ALL=C actual=$1 target=$2
+    [[ $actual =~ ^[0-9]+$ && $target =~ ^[0-9]+$ ]] || return 1
+    actual=${actual#"${actual%%[!0]*}"}
+    target=${target#"${target%%[!0]*}"}
+    (( ${#actual} > ${#target} )) ||
+        { (( ${#actual} == ${#target} )) && [[ $actual > "$target" || $actual == "$target" ]]; }
 }
 
 apply_and_verify() {
     section "应用并验证"
     step 1 2 "正在加载 sysctl 配置..."
     local rc=0 key target actual targets
+    local -A verified=()
     if ! targets=$(config_targets "$CONF_FILE") || [[ -z "$targets" ]]; then
         error "配置目标解析失败或为空，未加载 sysctl 配置。"
         return 1
@@ -654,17 +650,19 @@ apply_and_verify() {
            ! { if [[ "$key" = fs.file-max ]]; then
                    file_max_at_least "$actual" "$target"
                else
-                   [[ $(normalize_value <<< "$actual") = "$(normalize_value <<< "$target")" ]]
+                   same_value "$actual" "$target"
                fi; }; then
             warning "参数未达到目标：$key（目标：$target；实际：${actual:-无法读取}）"
             [[ "$rc" -ne 0 ]] || rc=1
+        else
+            verified["$key"]=$actual
         fi
     done <<< "$targets"
     if [[ "$rc" -eq 0 ]]; then
         success "生成的配置已逐项验证生效。"
-        printf '  %s：%s\n' "拥塞控制" "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo '无法读取')"
-        printf '  %s：%s\n' "队列算法" "$(sysctl -n net.core.default_qdisc 2>/dev/null || echo '无法读取')"
-        printf '  %s：%s\n' "TCP 复用" "$(sysctl -n net.ipv4.tcp_tw_reuse 2>/dev/null || echo '无法读取')"
+        printf '  %s：%s\n' "拥塞控制" "${verified[net.ipv4.tcp_congestion_control]-$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo '无法读取')}"
+        printf '  %s：%s\n' "队列算法" "${verified[net.core.default_qdisc]-$(sysctl -n net.core.default_qdisc 2>/dev/null || echo '无法读取')}"
+        printf '  %s：%s\n' "TCP 复用" "${verified[net.ipv4.tcp_tw_reuse]-$(sysctl -n net.ipv4.tcp_tw_reuse 2>/dev/null || echo '无法读取')}"
         printf '  %s：%s\n' "配置文件" "$CONF_FILE"
     fi
     return "$rc"
@@ -754,11 +752,10 @@ configure_network() {
         done
         local restore_failed=false
         while IFS='=' read -r key target; do
-            actual=$(sysctl -n "$key" 2>/dev/null) || actual=""
-            if [[ $(normalize_value <<< "$actual") != "$(normalize_value <<< "$target")" ]]; then
+            if ! actual=$(sysctl -n "$key" 2>/dev/null) || ! same_value "$actual" "$target"; then
                 if ! sysctl -w "$key=$target" >/dev/null ||
                    ! actual=$(sysctl -n "$key") ||
-                   [[ $(normalize_value <<< "$actual") != "$(normalize_value <<< "$target")" ]]; then
+                   ! same_value "$actual" "$target"; then
                     warning "运行值恢复失败：$key"
                     restore_failed=true
                 fi
