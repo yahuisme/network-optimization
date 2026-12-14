@@ -98,6 +98,19 @@ if configure_swap; then exit 80; fi
 cmp fstab expected
 ''')
 
+    def test_matching_swap_preserves_external_fstab_edit(self):
+        self.run_shell(r"""
+printf 'swap\n' > "$SWAP_FILE"
+printf '%s\n' "$SWAP_FILE" > active
+cp() {
+    command cp "$@" || return 1
+    printf '# external edit\n' >> fstab
+}
+if configure_swap; then exit 80; fi
+[[ $(cat fstab) = $'# original fstab\n# external edit' && $(cat active) = "$SWAP_FILE" ]]
+[[ -z $(compgen -G "$PWD/fstab.network.*") ]]
+""")
+
     def test_matching_fstab_real_short_write_preserves_bytes_and_mode(self):
         self.run_shell(r'''
 printf 'swap\n' > "$SWAP_FILE"

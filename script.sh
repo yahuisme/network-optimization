@@ -3,11 +3,11 @@
 # ==============================================================================
 # Linux TCP/IP & BBR 智能优化脚本
 #
-# 版本: v26.12.13
+# 版本: v26.12.14
 # ==============================================================================
 
 # --- 脚本版本号定义 ---
-SCRIPT_VERSION="v26.12.13"
+SCRIPT_VERSION="v26.12.14"
 
 set -Eeuo pipefail
 
@@ -255,10 +255,15 @@ ensure_swap_fstab_entry() {
     case "$status" in
         0) return 0 ;;
         3)
-            local staged
+            local staged before after current
+            # Detect edits during staging; the final check and rename are not atomic.
+            before=$(stat -c '%d:%i:%s:%z' -- "$fstab_real") || return 1
             staged=$(mktemp "${fstab_real}.network.XXXXXX") || return 1
             if ! cp -p -- "$fstab_real" "$staged" || ! append_swap_fstab_entry "$staged" ||
+               ! after=$(stat -c '%d:%i:%s:%z' -- "$fstab_real") || [[ "$before" != "$after" ]] ||
+               ! current=$(realpath -e -- /etc/fstab) || [[ "$current" != "$fstab_real" ]] ||
                ! mv -fT -- "$staged" "$fstab_real"; then
+                error "fstab 已变更或无法写入，未完成 Swap 启动条目修复"
                 rm -f -- "$staged"
                 return 1
             fi ;;
