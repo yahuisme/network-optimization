@@ -3,11 +3,11 @@
 # ==============================================================================
 # Linux TCP/IP & BBR 智能优化脚本
 #
-# 版本: v26.12.14
+# 版本: v26.12.17
 # ==============================================================================
 
 # --- 脚本版本号定义 ---
-SCRIPT_VERSION="v26.12.14"
+SCRIPT_VERSION="v26.12.17"
 
 set -Eeuo pipefail
 
@@ -257,10 +257,10 @@ ensure_swap_fstab_entry() {
         3)
             local staged before after current
             # Detect edits during staging; the final check and rename are not atomic.
-            before=$(stat -c '%d:%i:%s:%z' -- "$fstab_real") || return 1
+            before=$(stat -c '%d:%i:%f:%u:%g:%s:%z' -- "$fstab_real") || return 1
             staged=$(mktemp "${fstab_real}.network.XXXXXX") || return 1
             if ! cp -p -- "$fstab_real" "$staged" || ! append_swap_fstab_entry "$staged" ||
-               ! after=$(stat -c '%d:%i:%s:%z' -- "$fstab_real") || [[ "$before" != "$after" ]] ||
+               ! after=$(stat -c '%d:%i:%f:%u:%g:%s:%z' -- "$fstab_real") || [[ "$before" != "$after" ]] ||
                ! current=$(realpath -e -- /etc/fstab) || [[ "$current" != "$fstab_real" ]] ||
                ! mv -fT -- "$staged" "$fstab_real"; then
                 error "fstab 已变更或无法写入，未完成 Swap 启动条目修复"
@@ -344,10 +344,12 @@ configure_swap() {
     fi
 
     step 2 2 "替换并启用 Swap..."
-    local old_swap="" fstab_real fstab_copy fstab_staged active_list raw_name active_swap failed=0 installed=false
+    local old_swap="" fstab_real fstab_copy fstab_staged fstab_before fstab_now
+    local active_list raw_name active_swap failed=0 installed=false
     local priority options entry_source entry_type entry_options option fstab_entries find_rc=0
     local -A swap_options=()
-    if ! fstab_real=$(realpath -e -- /etc/fstab) || [[ ! -f "$fstab_real" ]]; then
+    if ! fstab_real=$(realpath -e -- /etc/fstab) || [[ ! -f "$fstab_real" ]] ||
+       ! fstab_before=$(stat -c '%d:%i:%f:%u:%g:%s:%z' -- "$fstab_real"); then
         rm -f -- "$new_swap"
         return 1
     fi
@@ -430,9 +432,12 @@ configure_swap() {
         local final_swap
         if ! final_swap=$(swapon --show=NAME --noheadings --raw) || [[ "$final_swap" != "$SWAP_FILE" ]]; then failed=1; fi
     fi
-    # Detect edits made while Swap was changing; comparison and rename are not a CAS.
+    # Check metadata too: cmp misses chmod, chown and identical-content replacements.
+    # The final check and rename are not atomic.
     if [[ "$failed" -eq 0 ]] &&
-       { [[ "$(realpath -e -- /etc/fstab)" != "$fstab_real" ]] || ! cmp -s -- "$fstab_copy" "$fstab_real"; }; then
+       { [[ "$(realpath -e -- /etc/fstab)" != "$fstab_real" ]] ||
+         ! fstab_now=$(stat -c '%d:%i:%f:%u:%g:%s:%z' -- "$fstab_real") || [[ "$fstab_now" != "$fstab_before" ]] ||
+         ! cmp -s -- "$fstab_copy" "$fstab_real"; }; then
         warning "fstab 已被其他操作修改或无法读取，保留其内容并恢复活动 Swap。"
         failed=1
     fi

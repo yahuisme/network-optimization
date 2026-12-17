@@ -367,7 +367,7 @@ configure_swap
 ''')
 
     def test_replacement_preserves_external_fstab_change(self):
-        for change in ('append', 'repoint'):
+        for change in ('append', 'repoint', 'chmod'):
             with self.subTest(change=change):
                 output = self.run_shell(f'CHANGE={change}\n' + r'''
 printf 'old swap\n' > "$SWAP_FILE"
@@ -375,27 +375,31 @@ printf '%s\n' "$SWAP_FILE" > active
 SIZE_BYTES=536866816
 mv fstab fstab.original
 ln -s fstab.original fstab
+chmod 644 fstab
+cp fstab expected
 eval "$(declare -f swapoff | sed '1s/swapoff/mock_swapoff/')"
 swapoff() {
     mock_swapoff "$@" || return 1
     [[ ! -e changed ]] || return 0
     touch changed
-    if [[ "$CHANGE" = append ]]; then
-        printf '# external edit\n' >> fstab
-    else
-        cp fstab fstab.other
-        ln -sfn fstab.other fstab
-    fi
+    case "$CHANGE" in
+        append) printf '# external edit\n' >> fstab ;;
+        repoint) cp fstab fstab.other && ln -sfn fstab.other fstab ;;
+        chmod) chmod 600 fstab ;;
+    esac
 }
-if configure_swap; then exit 80; fi
-[[ $(cat "$SWAP_FILE") = 'old swap' && $(cat active) = "$SWAP_FILE" ]]
-if [[ "$CHANGE" = append ]]; then
-    [[ $(readlink fstab) = fstab.original ]]
-    grep -Fx '# external edit' fstab
-else
-    [[ $(readlink fstab) = fstab.other ]]
-    cmp fstab.original fstab.other
-fi
+rc=0
+configure_swap || rc=$?
+case "$CHANGE" in
+    append) [[ $(readlink fstab) = fstab.original ]] && grep -Fx '# external edit' fstab ;;
+    repoint) [[ $(readlink fstab) = fstab.other ]] && cmp fstab.original fstab.other ;;
+    chmod)
+        [[ $(readlink fstab) = fstab.original && $(stat -Lc %a fstab) = 600 ]] || {
+            printf 'external fstab mode change was lost\n' >&2; exit 81;
+        }
+        cmp fstab expected ;;
+esac || exit 82
+[[ "$rc" = 1 && $(cat "$SWAP_FILE") = 'old swap' && $(cat active) = "$SWAP_FILE" ]]
 ''')
                 self.assertIn('fstab 已被其他操作修改', output.stdout)
 
