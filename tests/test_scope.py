@@ -151,11 +151,12 @@ show_optimization_plan
         ):
             with self.subTest(args=args):
                 self.run_shell(test_file_max.extract('usage') + '\n' +
-                               test_file_max.extract('require_root') + '\n' +
+                               test_file_max.extract('require_root').replace('EUID', 'fixture_uid') + '\n' +
                                test_file_max.extract('pre_flight_checks') + '\n' +
                                test_file_max.extract('main') + r'''
 BOLD='' NC='' SCRIPT_VERSION=test
-id() { printf '1000\n'; }
+fixture_uid=1000
+id() { return 1; }
 modprobe() { touch mutated; }
 configure_swap() { touch mutated; }
 configure_network() { touch mutated; }
@@ -198,10 +199,10 @@ sysctl() { printf 'changed\n' > unrelated; return 0; }
 BOLD='' NC='' SCRIPT_VERSION=test
 require_root() { :; }
 printf 'vm.swappiness=10\n' > "$CONF_FILE"
-printf 'vm.swappiness=30\n' > "$CONF_FILE.bak_test"
+printf '  ; keep=original\n# note=test\nvm.swappiness=30\n' > "$CONF_FILE.bak_test"
 (main restore)
 [[ $(cat vm.swappiness) = 30 ]]
-! grep -q -- '--system' calls
+if grep -Eq -- '--system|keep|note' calls; then exit 81; fi
 ''')
 
     def test_apply_does_not_reload_unrelated_settings(self):

@@ -9,7 +9,7 @@ SOURCE = (pathlib.Path(__file__).resolve().parents[1] / 'script.sh').read_text()
 
 
 def functions():
-    names = ['configure_swap', 'ensure_swap_fstab_entry', 'append_swap_fstab_entry']
+    names = ['configure_swap', 'prepare_swap', 'apply_swap', 'ensure_swap_fstab_entry', 'append_swap_fstab_entry']
     blocks = []
     for name in names:
         match = re.search(r'^' + name + r'\(\) \{\n.*?^\}', SOURCE, re.M | re.S)

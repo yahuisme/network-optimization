@@ -3,11 +3,11 @@
 # ==============================================================================
 # Linux TCP/IP & BBR 智能优化脚本
 #
-# 版本: v26.12.17
+# 版本: v26.12.18
 # ==============================================================================
 
 # --- 脚本版本号定义 ---
-SCRIPT_VERSION="v26.12.17"
+SCRIPT_VERSION="v26.12.18"
 
 set -Eeuo pipefail
 
@@ -94,7 +94,7 @@ calculate_parameters() {
 
 # --- 预检查函数 ---
 require_root() {
-    if [[ $(id -u) -ne 0 ]]; then
+    if (( EUID != 0 )); then
         error "必须使用 root 权限运行。"
         exit 1
     fi
@@ -323,60 +323,63 @@ configure_swap() {
         warning "${SWAP_FILE} 已存在但未启用，为避免覆盖用户文件，跳过创建。"
         return
     fi
-    local new_swap
-    new_swap=$(mktemp "${SWAP_FILE}.new.XXXXXX") || return 1
-    # fallocate 失败（如文件系统不支持）时回退 dd
-    if ! { command -v fallocate &>/dev/null && fallocate -l "${swap_mb}M" "$new_swap" 2>/dev/null; } && \
-       ! dd if=/dev/zero of="$new_swap" bs=1M count="$swap_mb" status=none 2>/dev/null; then
-        rm -f -- "$new_swap"
-        error "Swap 文件创建失败。"
-        return 1
-    fi
-    if ! chmod 600 "$new_swap"; then
-        rm -f -- "$new_swap"
-        error "无法设置 Swap 文件权限，已清理残留文件。"
-        return 1
-    fi
-    if ! mkswap "$new_swap" >/dev/null; then
-        rm -f -- "$new_swap"
-        error "Swap 初始化失败，已清理残留文件。"
-        return 1
-    fi
-
-    step 2 2 "替换并启用 Swap..."
-    local old_swap="" fstab_real fstab_copy fstab_staged fstab_before fstab_now
+    local new_swap="" old_swap="" fstab_real fstab_copy="" fstab_staged="" fstab_before fstab_now
     local active_list raw_name active_swap failed=0 installed=false
     local priority options entry_source entry_type entry_options option fstab_entries find_rc=0
     local -A swap_options=()
-    if ! fstab_real=$(realpath -e -- /etc/fstab) || [[ ! -f "$fstab_real" ]] ||
-       ! fstab_before=$(stat -c '%d:%i:%f:%u:%g:%s:%z' -- "$fstab_real"); then
-        rm -f -- "$new_swap"
-        return 1
+    local signal_rc=0 saved_signals
+    saved_signals=$(trap -p INT TERM)
+    # Defer recovery until the current command's outcome has been recorded.
+    trap 'signal_rc=130; failed=1' INT
+    trap 'signal_rc=143; failed=1' TERM
+    if ! prepare_swap || (( signal_rc )); then
+        rm -f -- "$new_swap" "$fstab_copy" "$fstab_staged" || warning "无法清理 Swap 暂存文件：$new_swap $fstab_copy $fstab_staged"
+        failed=1
+    else
+        step 2 2 "替换并启用 Swap..."
+        apply_swap || failed=1
     fi
-    fstab_copy=$(mktemp "${fstab_real}.network.XXXXXX") || { rm -f -- "$new_swap"; return 1; }
-    fstab_staged=$(mktemp "${fstab_real}.network-stage.XXXXXX") || { rm -f -- "$new_swap" "$fstab_copy"; return 1; }
+    trap - INT TERM
+    eval "$saved_signals"
+    if (( signal_rc )); then return "$signal_rc"; fi
+    if (( failed )); then return 1; fi
+    rm -f -- "$fstab_copy" "$new_swap" || return 1
+    if [[ -n "$old_swap" ]]; then rm -f -- "$old_swap" || return 1; fi
+    success "Swap 已启用：${swap_mb}MiB"
+}
+
+# Prepare private files and the recovery snapshot before stopping any Swap.
+prepare_swap() {
+    new_swap=$(mktemp "${SWAP_FILE}.new.XXXXXX") || return 1
+    if ! fallocate -l "${swap_mb}M" "$new_swap" 2>/dev/null; then
+        (( signal_rc == 0 )) || return 1
+        dd if=/dev/zero of="$new_swap" bs=1M count="$swap_mb" status=none 2>/dev/null || { error "Swap 文件创建失败。"; return 1; }
+    fi
+    (( signal_rc == 0 )) || return 1
+    chmod 600 "$new_swap" || { error "无法设置 Swap 文件权限。"; return 1; }
+    mkswap "$new_swap" >/dev/null || { error "Swap 初始化失败。"; return 1; }
+    (( signal_rc == 0 )) || return 1
+    fstab_real=$(realpath -e -- /etc/fstab) && [[ -f "$fstab_real" ]] || return 1
+    fstab_before=$(stat -c '%d:%i:%f:%u:%g:%s:%z' -- "$fstab_real") || return 1
+    fstab_copy=$(mktemp "${fstab_real}.network.XXXXXX") || return 1
+    fstab_staged=$(mktemp "${fstab_real}.network-stage.XXXXXX") || return 1
     # Sort lowest priority first; Linux compacts automatic negative priorities
     # on swapoff, so they must be reactivated in reverse order.
     if ! cp -p -- "$fstab_real" "$fstab_copy" || ! cp -p -- "$fstab_copy" "$fstab_staged" ||
        ! sed -E '\|^[[:space:]]*[^#[:space:]][^[:space:]]*[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]\|$)|d' "$fstab_copy" > "$fstab_staged" ||
        ! append_swap_fstab_entry "$fstab_staged" ||
        ! active_list=$(swapon --show=NAME,PRIO --noheadings --raw | LC_ALL=C sort -k2,2n); then
-        rm -f -- "$new_swap" "$fstab_copy" "$fstab_staged"
         error "无法准备 Swap 启动配置或读取活动优先级，未修改。"
         return 1
     fi
     # Resolve fstab UUID/LABEL aliases without activating any inactive entries.
     fstab_entries=$(findmnt --fstab --tab-file "$fstab_copy" --evaluate --noheadings --raw --output SOURCE,FSTYPE,OPTIONS) || find_rc=$?
     if [[ "$find_rc" -gt 1 || ( "$find_rc" -ne 0 && -n "$fstab_entries" ) ]]; then
-        rm -f -- "$new_swap" "$fstab_copy" "$fstab_staged"
         return 1
     fi
     while read -r raw_name priority; do
         [[ -n "$raw_name" ]] || continue
-        if [[ ! "$priority" =~ ^-?[0-9]+$ ]]; then
-            rm -f -- "$new_swap" "$fstab_copy" "$fstab_staged"
-            return 1
-        fi
+        [[ "$priority" =~ ^-?[0-9]+$ ]] || return 1
         options=""
         while read -r entry_source entry_type entry_options; do
             [[ "$entry_source" = "$raw_name" && "$entry_type" = swap ]] || continue
@@ -390,11 +393,9 @@ configure_swap() {
         done <<< "$fstab_entries"
         swap_options["$raw_name"]=$options
     done <<< "$active_list"
-    local signal_rc=0 saved_int saved_term
-    saved_int=$(trap -p INT); saved_term=$(trap -p TERM)
-    # Defer recovery until the current command's outcome has been recorded.
-    trap 'signal_rc=130; failed=1' INT
-    trap 'signal_rc=143; failed=1' TERM
+}
+
+apply_swap() {
     while read -r raw_name priority; do
         [[ -n "$raw_name" ]] || continue
         [[ "$failed" -eq 0 ]] || break
@@ -509,19 +510,8 @@ configure_swap() {
             warning "Swap 恢复不完整；保留 fstab 备份：$fstab_copy"
         fi
         error "Swap 替换失败，已尝试恢复旧文件、fstab 和活动状态。"
-        trap - INT TERM
-        if [[ -n "$saved_int" ]]; then eval "$saved_int"; fi
-        if [[ -n "$saved_term" ]]; then eval "$saved_term"; fi
-        if [[ "$signal_rc" -ne 0 ]]; then return "$signal_rc"; fi
         return 1
     fi
-    # Commit point: files, fstab and active readback agree; cleanup is not rollback.
-    trap - INT TERM
-    if [[ -n "$saved_int" ]]; then eval "$saved_int"; fi
-    if [[ -n "$saved_term" ]]; then eval "$saved_term"; fi
-    rm -f -- "$fstab_copy" "$new_swap" || return 1
-    if [[ -n "$old_swap" ]]; then rm -f -- "$old_swap" || return 1; fi
-    success "Swap 已启用：${swap_mb}MiB"
 }
 
 show_optimization_plan() {
@@ -619,7 +609,7 @@ EOF
 
 # --- 应用与验证 ---
 config_targets() {
-    awk -F= '/^[[:space:]]*[^#[:space:]][^=]*=/ {
+    awk -F= '/^[[:space:]]*[^#;[:space:]][^=]*=/ {
         key=$1; gsub(/[[:space:]]/, "", key)
         value=substr($0,index($0,"=")+1); gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
         print key "=" value

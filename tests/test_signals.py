@@ -26,6 +26,25 @@ class SignalTests(unittest.TestCase):
                                          cwd=temp, text=True, capture_output=True, timeout=5)
                 self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
 
+    def test_swap_signal_during_preparation_cleans_files_without_retry(self):
+        for signal, code in (('TERM', 143), ('INT', 130)):
+            for command in ('fallocate', 'mkswap', 'findmnt'):
+                with self.subTest(signal=signal, command=command):
+                    self.run_fixture(test_swap.functions(), test_swap.SETUP,
+                                     'owner=$BASHPID\n' +
+                                     f'{command}() {{ kill -{signal} "$owner"; return 1; }}\n' + r'''
+dd() { touch retried; }
+swapoff() { touch stopped; }
+printf '/dev/old\n' > active
+SIZE_BYTES=536866816
+cp fstab expected
+configure_swap
+''', {}, expected=code, verify=r'''
+[[ ! -e retried && ! -e stopped && $(<active) == /dev/old ]]
+cmp expected fstab
+if compgen -G 'swapfile.new.*' || compgen -G 'fstab.network*'; then exit 81; fi
+''')
+
     def test_swap_signal_after_completed_command_restores_old_state(self):
         for signal, code in (('TERM', 143), ('INT', 130)):
             for boundary in ('swapoff', 'old-mv', 'new-mv', 'fstab-mv'):
